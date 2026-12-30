@@ -523,7 +523,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     const hh = huntFilter();
     const few = S.holeCnt < 200;                          // đầu round mới: chưa có hố nào → đào mò quanh vị trí
     if (!few && S.blockRun >= 4) return;                  // vừa blocked liên tiếp → đi tìm chỗ khác
-    if (!few && !nearHoles(S.pos.x, S.pos.z, 14).length) return;  // quanh đây không có hố nào → không phải đất đào được
+    // vừa đi vừa đào: đất trống trên đường đi cũng thử đào luôn (bỏ điều kiện "quanh đây phải có hố")
     // spam đào quanh vị trí hiện tại: luôn ấn đào; ưu tiên điểm chưa có hố / chưa biết blocked
     let fallback = null;
     for (let q = 0; q < 14; q++) {
