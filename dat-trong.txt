@@ -606,7 +606,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   function probeNear() {
     if (S.over) return;
     if (S.locked || Date.now() < S.restUntil) return;
-    if (!S.holeFill && Date.now() - (S.holeFillT||0) < 30000) return;   // chờ nạp xong danh sách hố
+    if (!S.holeFill && Date.now() - (S.holeFillT||0) < 1500) return;    // chờ beat đầu tiên nạp danh sách hố
     if (!S.holeFill) S.holeFill = true;
     if ((S.pending && S.pending.size) >= 1) return;
     if (inPvp()) {                                           // PvP: vừa chạy vừa ấn đào để vung xẻng (server tạm dừng đào)
@@ -843,7 +843,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       case "round":
         S.holeFill = false; S.holeFillT = Date.now();
         const oldRound = S.lastRound;
-        S.round=o; S.id=o.id; S.clock=o.clock; S.t0=Date.now();
+        S.round=o; S.id=o.id; S.clock=o.clock; S.t0=Date.now(); S.lastOkAt=Date.now(); if (o.name) S.name=o.name;
         if (oldRound && oldRound !== o.id) resetRound("round id");
         S.lastRound = o.id;
         S.over = !!o.over;
@@ -1004,7 +1004,9 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         if (o.why === "gone" || o.why === "name" || o.why === "idle" || o.why === "old") {
           localStorage.removeItem("ld-visit"); S.id = null;
           try { sessionStorage.removeItem("th-visit"); } catch (e) {}
-          if (Date.now() - (S.bootAt || 0) > 4000) { S.bootAt = Date.now(); bootstrap(); }
+          try { S.ws && S.ws.close(); } catch (e) {}
+          S.ws = null; S.pending && S.pending.clear();
+          scheduleOnline("session " + o.why, 300);
         }
         break;
       case "check": {
@@ -1060,10 +1062,42 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (S.alive && Date.now() - (S.lastTickAt || 0) >= PATH_MS - 25) tick();
     };
     ws.onclose = () => { if (S.alive) { const fast = S.fastRe; S.fastRe = 0; if (!fast) say("mất kết nối → resume sau 3s");
-      setTimeout(() => { if (S.id || localStorage.getItem("ld-visit")) connect(); else bootstrap(); }, fast ? 180 : 3000); } };
+      setTimeout(() => { if (!S.alive) return;
+        if (S.id || localStorage.getItem("ld-visit") || S.enter) { if (!(S.ws && (S.ws.readyState===0||S.ws.readyState===1))) connect(); }
+        else scheduleOnline("mất kết nối", 0);
+      }, fast ? 180 : 3000); } };
     ws.onerror = () => {};
   }
 
+  function scheduleOnline(why, ms) {
+    if (!S.alive || S.scene || S.renewing || S.onT) return;
+    S.onT = setTimeout(async () => {
+      S.onT = 0;
+      if (!S.alive || S.scene) return;
+      const ok = await reenter(why);
+      if (!ok && S.alive && !S.scene) scheduleOnline("thử lại", 5000);
+    }, ms || 0);
+  }
+  async function reenter(why) {
+    if (S.renewing) return false;
+    S.renewing = true;
+    try {
+      say("re-enter (" + why + ") → lấy turnstile + enter mới");
+      const tok = await tsToken(TS_SITE, "enter");
+      if (!tok) { say("re-enter: không có turnstile token"); try { S.renewing=false; } catch(e){} const b = await bootstrap(); S.renewing=false; return !!b; }
+      localStorage.removeItem("ld-visit"); S.id = null;
+      S.enter = { name: S.name || "azzz", tok };
+      try { S.ws && S.ws.close(); } catch (e) {}
+      S.ws = null; S.scene = null; S.sceneRound = null; S.over = false; S.locked = false; S.restUntil = 0;
+      S.pending && S.pending.clear();
+      connect();
+      for (let i = 0; i < 60 && !S.scene; i++) await new Promise(r => setTimeout(r, 300));
+      if (S.scene) { say("re-enter: vào round mới " + (S.id || "")); startLoops(); return true; }
+      say("re-enter: không nhận được scene");
+      return false;
+    } catch (e) { say("re-enter lỗi: " + e); return false; }
+    finally { S.renewing = false; }
+  }
   function startLoops() {
     if (S.loops) return;
     S.loops = true;
@@ -1127,7 +1161,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       clearInterval(S.hudT); S.hudT=setInterval(hud,1000);
       say("bắt đầu tự đào (" + S.mode + ")");
       const ok = await bootstrap();
-      if (!ok) { say("chưa vào được round → chờ scene sẽ tự chạy"); return "pending"; }
+      if (!ok) { say("chưa vào được round → tự thử enter/Turnstile lại mỗi 5s"); scheduleOnline("chưa vào round", 800); return "pending"; }
       startLoops();
       return "started";
     },
