@@ -14,6 +14,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
  *   LD.stop()       dừng
  *   LD.status()     xem trạng thái
  *   LD.mode("hunt"|"farm"|"notes")
+ *   Bản farm (đang chạy): bỏ clue/vùng, đào liên tục lấy gold/xp, vừa chạy vừa ấn đào,
+ *   tránh vùng quá dày hố, tự roam xa tới vùng hố vừa phải; PvP: chạy vùng ít người đào + vung xẻng.
  *   LD.box(x0,z0,x1,z1)   vùng quét (mặc định: cả đảo)
  *
  * Ghi chú kỹ thuật đã đo được trên server:
@@ -221,7 +223,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   const S = {
     alive:false, ws:null, id:null, round:null, scene:null, clock:0, t0:0, put:0,
     pos:{x:0,z:0,yaw:0}, digs:0, ok:0, blocked:0, taken:0, far:0, fast:0, finds:0, gold:0, xp:0,
-    nextN:nextNBase(), lastDigAt:0, pending:new Map(), grid:new Map(), why:{}, dugLog:[],
+    nextN:nextNBase(), lastDigAt:0, lastOkAt:Date.now(), pending:new Map(), grid:new Map(), why:{}, dugLog:[],
     target:null, queue:[], qi:0, mode:"farm", log:[], errors:[], box:ISLAND.slice(), step:STEP,
     won:null, siteIdx:0, lastSceneAt:0, stall:0, cap:80000, holeMap:new Map(), holeIdx:new Map(), holeCnt:0, cands:[], candAt:0, candN:0, probeK:0, blockRun:0, wander:0, wanderAt:0, visit:new Map(), noDig:new Set(), holeFill:false, holeFillT:0,
     stepLen:STEP_LEN, pauseUntil:0, digWait:0, barren:0, roam:null, pausedN:0, obs:[], blockPts:[], stuckN:0, stuckFrom:null, walk:new Map(), plan:null, planTick:0, lastSent:null, pins:[], pinAt:0, backAt:0, dirTurn:0, backs:0,
@@ -272,7 +274,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (!fromEdge) {
         for (let c = cStart; c >= 0 && c < nx; c += dir) {
           const x = +Q02(b[0] + c * st).toFixed(2);
-          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || holeDensity(x, z, 12) > 0)) {
+          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || (holeDensity(x, z, 12) > 0 && holeDensity(x, z, 8) <= 9))) {
             arr.push([x, z]); if (arr.length >= S.cap) break outer;
           }
         }
@@ -281,7 +283,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         const c0 = dir > 0 ? 0 : nx - 1, c1 = dir > 0 ? nx - 1 : 0;
         for (let c = c0; ; c += dir) {
           const x = +Q02(b[0] + c * st).toFixed(2);
-          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || holeDensity(x, z, 12) > 0)) {
+          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || (holeDensity(x, z, 12) > 0 && holeDensity(x, z, 8) <= 9))) {
             arr.push([x, z]); if (arr.length >= S.cap) break outer;
           }
           if (c === c1) break;
@@ -387,6 +389,45 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     return best;
   }
   /* chọn điểm gần (14..55 m) để đổi chỗ nhanh: ưu tiên quanh hố có sẵn (đất đào được), tránh chỗ vừa blocked */
+  function farRoamPoint() {
+    // tìm vùng có hố vừa phải (đất đào được, còn chỗ trống) — ưu tiên gần, tránh nhảy xa vô ích
+    const hh = huntFilter();
+    const cx = S.pos.x, cz = S.pos.z;
+    const scan = (maxD) => {
+      const cand = [];
+      for (let x = ISLAND[0]+20; x <= ISLAND[2]-20; x += 20) for (let z = ISLAND[1]+20; z <= ISLAND[3]-20; z += 20) {
+        if (hh && !regionOK([x, z], hh)) continue;
+        const d = Math.hypot(x-cx, z-cz);
+        if (d > maxD) continue;
+        const d12 = holeDensity(x, z, 12);
+        if (d12 < 3) continue;
+        const d8 = holeDensity(x, z, 8);
+        if (d8 > 8) continue;
+        if (nearHoles(x, z, 2.0).length) continue;
+        if (nearBlk(x, z, 5)) continue;
+        const sc = Math.min(d12, 20) - d8 * 2 - d * 0.03;
+        cand.push([sc, x, z]);
+      }
+      return cand;
+    };
+    let cand = scan(300);
+    if (!cand.length) cand = scan(3000);
+    if (!cand.length) return roamPoint();
+    cand.sort((a,b)=>b[0]-a[0]);
+    const k = Math.min(cand.length, 8);
+    const pick = cand[Math.floor(Math.random()*k)];
+    say("roam xa: vùng hố vừa phải " + Math.round(pick[1]) + "," + Math.round(pick[2]) + " (d12=" + holeDensity(pick[1], pick[2], 12) + ", ~" + Math.round(Math.hypot(pick[1]-cx, pick[2]-cz)) + "m)");
+    return [+(pick[1] + (Math.random()-.5)*6).toFixed(1), +(pick[2] + (Math.random()-.5)*6).toFixed(1)];
+  }
+  function farRoamActive() {
+    return !!(S.roamFar && S.roam && S.target && S.target[0] === S.roam[0] && S.target[1] === S.roam[1]
+      && Date.now() - (S.roamFarAt || 0) < 240000
+      && Math.hypot(S.roam[0]-S.pos.x, S.roam[1]-S.pos.z) > 3);
+  }
+  function startFarRoam(why) {
+    S.roam = farRoamPoint(); S.target = S.roam; S.queue = []; S.qi = 0; S.plan = null; S.roamFar = true; S.roamFarAt = Date.now(); S.lastFarRoam = Date.now();
+    say((why || "roam xa") + " → " + S.roam.map(v=>Math.round(v)).join(","));
+  }
   function nearRoamPoint() {
     const hh = huntFilter();
     const cx = S.pos.x, cz = S.pos.z;
@@ -543,14 +584,40 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     const now = Date.now();
     return now >= st.starts && now < st.ends;
   }
+  function inPvp() {
+    if (inStorm()) return true;
+    return Date.now() - (S.pvpAt || 0) < 5000;        // server trả dug noWhy / chat báo PvP
+  }
+  function pvpRoamPoint() {
+    // PvP: chạy về vùng đất ít người đào (mật độ hố 16m thấp), cách 40-150m, né điểm blocked
+    const cx = S.pos.x, cz = S.pos.z;
+    let best = null, bs = -1e9;
+    for (let i = 0; i < 160; i++) {
+      const a = Math.random() * Math.PI * 2, r = 35 + Math.random() * 115;
+      const x = cx + Math.sin(a) * r, z = cz + Math.cos(a) * r;
+      if (x < ISLAND[0]+15 || x > ISLAND[2]-15 || z < ISLAND[1]+15 || z > ISLAND[3]-15) continue;
+      if (nearBlk(x, z, 4)) continue;
+      const hd16 = holeDensity(x, z, 16);
+      const sc = -hd16 * 1.2 - Math.abs(r - 80) * 0.05;
+      if (sc > bs) { bs = sc; best = [+x.toFixed(1), +z.toFixed(1), hd16]; }
+    }
+    return best ? [best[0], best[1]] : roamPoint();
+  }
   function probeNear() {
     if (S.over) return;
     if (S.locked || Date.now() < S.restUntil) return;
     if (!S.holeFill && Date.now() - (S.holeFillT||0) < 30000) return;   // chờ nạp xong danh sách hố
     if (!S.holeFill) S.holeFill = true;
-    if (inStorm()) return;
     if ((S.pending && S.pending.size) >= 1) return;
+    if (inPvp()) {                                           // PvP: vừa chạy vừa ấn đào để vung xẻng (server tạm dừng đào)
+      if (Date.now() - S.lastDigAt < 800) return;
+      S.probeK = (S.probeK || 0) + 1;
+      const a = S.probeK * 2.399963, r = 0.5 + (S.probeK % 5) * 0.22;
+      const x = +Q02(S.pos.x + Math.sin(a) * r).toFixed(2), z = +Q02(S.pos.z + Math.cos(a) * r).toFixed(2);
+      tryDig(x, z); return;
+    }
     if (Date.now() - S.lastDigAt < (S.digWait || 0)) return;
+    if (Date.now() - S.lastDigAt < 300) return;           // luôn ấn đào liên tục (~3 lần/s) kể cả khi blocked
     let best = null, bd = 99;
     const C = S.cands;
     for (let i = 0; i < C.length && i < 400; i++) {
@@ -575,16 +642,14 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (x < ISLAND[0] || x > ISLAND[2] || z < ISLAND[1] || z > ISLAND[3]) continue;
       const kk = key(x, z);
       if (S.grid.has(kk)) continue;
-      if (nearHoles(x, z, 1.45).length) continue;                  // sát hố cũ → chắc chắn dug
       if (S.noDig.has(bkey(x,z))) continue;                        // vùng blocked đã biết
       if (nearBlk(x, z, 1.35)) continue;                           // sát điểm blocked gần đây → khỏi phí
-      if (holeDensity(x, z, 8) > 9) continue;                      // vùng quá dày hố → khỏi phí
-      if (hh && !regionOK([x, z], hh)) continue;                   // hunt: chỉ đào trong vùng clue
-      if (!fallback) fallback = [x, z];
-      tryDig(x, z); return;
+      const soft = !nearHoles(x, z, 1.45).length && holeDensity(x, z, 8) <= 9 && (!hh || regionOK([x, z], hh));
+      if (soft) { tryDig(x, z); return; }                          // điểm ngon: đào ngay
+      if (!fallback) fallback = [x, z];                            // điểm tạm được: vẫn ấn đào liên tục
     }
-    if (fallback) tryDig(fallback[0], fallback[1]);                // không có điểm mới → vẫn ấn đào
-    else if (few && !S.roam && Date.now() - (S.blindMoveAt || 0) > 1500) {
+    if (fallback) { tryDig(fallback[0], fallback[1]); return; }    // đi đường / vùng dày hố vẫn ấn đào
+    if (few && !S.roam && Date.now() - (S.blindMoveAt || 0) > 1500) {
       // bản đồ chưa có hố mà quanh pos hết chỗ mới → dời chỗ vài mét rồi đào mò tiếp
       S.blindMoveAt = Date.now();
       const a = Math.random() * Math.PI * 2, r = 4 + Math.random() * 3;
@@ -626,20 +691,33 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       for (const [n, p] of S.pending) if (now - (p[2] || 0) > 3200) { S.pending.delete(n); const k = key(p[0], p[1]); if (S.grid.get(k) === 4) S.grid.delete(k); }
     }
     if (S.over) return;                          // round đã kết thúc → chờ round/scene mới
-    if (inStorm() && !S.roam) { S.roam = roamPoint(); S.target = S.roam; S.queue = []; S.qi = 0; say("storm → roam tới " + S.roam.map(v=>Math.round(v)).join(",")); }
+    if (inPvp()) {
+      S.roamFar = false;
+      if (!S.pvpTarget || Date.now() - (S.pvpAt2 || 0) > 20000 || Math.hypot(S.pvpTarget[0]-S.pos.x, S.pvpTarget[1]-S.pos.z) < 2.5) {
+        S.pvpTarget = pvpRoamPoint(); S.pvpAt2 = Date.now();
+        say("PvP → chạy vùng ít đào " + S.pvpTarget.map(v=>Math.round(v)).join(","));
+      }
+      if (S.target !== S.pvpTarget) { S.roam = S.pvpTarget; S.target = S.pvpTarget; S.queue = []; S.qi = 0; S.plan = null; }
+    } else if (S.pvpTarget) {
+      S.pvpTarget = null;
+      if (S.roam && S.target && S.target[0] === S.roam[0] && S.target[1] === S.roam[1]) { S.roam = null; S.target = null; S.plan = null; S.queue = []; S.qi = 0; }
+      say("hết PvP → đào tiếp");
+    }
     if (Date.now() - S.backAt > 1200) { S.dirTurn = 0; S.stall = 0; S.stepLen = Math.min(STEP_LEN, S.stepLen*1.25); }
     // watchdog: đứng yên lâu mà không đào được → reset đường đi + roam
     if (Date.now() - (S.wdAt||0) > 10000) {
       S.wdAt = Date.now();
       const w = S.wd = S.wd || {};
       if (w.ok !== S.ok) { w.ok = S.ok; w.x = S.pos.x; w.z = S.pos.z; w.t = Date.now(); }
-      else if (!S.over && !inStorm() && !S.locked && S.lastDigAt && Date.now() - S.lastDigAt > 60000 && Math.hypot(S.pos.x-(w.x||S.pos.x), S.pos.z-(w.z||S.pos.z)) < 2) {
+      else if (!S.over && !inPvp() && !S.locked && !farRoamActive() && S.lastDigAt && Date.now() - S.lastDigAt > 60000 && Math.hypot(S.pos.x-(w.x||S.pos.x), S.pos.z-(w.z||S.pos.z)) < 2) {
         w.t = Date.now(); w.x = S.pos.x; w.z = S.pos.z;
         S.plan = null; S.planTick = 0; S.obs = []; S.walk.clear(); S.blockPts = []; S.stuckN = 0; S.stuckFrom = null;
-        const rp = roamPoint();
-        S.roam = rp; S.target = rp; S.queue = []; S.qi = 0;
-        say("kẹt cứng " + Math.round((Date.now()-(S.lastDigAt||0))/1000) + "s không đào → reset đường + roam " + S.roam.map(v=>Math.round(v)).join(","));
+        if (S.holeCnt >= 200) startFarRoam("kẹt cứng 60s");
+        else { const rp = roamPoint(); S.roam = rp; S.target = rp; S.queue = []; S.qi = 0; say("kẹt cứng 60s → roam " + S.roam.map(v=>Math.round(v)).join(",")); }
       }
+    }
+    if (S.holeCnt >= 200 && !S.over && !inPvp() && !farRoamActive() && Date.now() - (S.lastOkAt || 0) > 45000 && Date.now() - (S.lastFarRoam || 0) > 50000) {
+      startFarRoam("45s không đào ok");
     }
     if (S.holeFill && !S.roam && Date.now() - (S.holeChk||0) > 4000) {
       S.holeChk = Date.now();
@@ -702,7 +780,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
             const sp = SITES[S.siteE];
             if (Math.abs(tx-sp[0]) < 0.6 && Math.abs(tz-sp[1]) < 0.6) { S.siteWaitAt = Date.now() + 6000; S.siteLog = -1; S.siteE = -1; say("hunt: tới site, chờ server gửi note…"); }
           }
-          S.roam = null; S.target = null; S.plan = null; S.queue = []; S.qi = 0; buildQueue();
+          S.roam = null; S.target = null; S.plan = null; S.queue = []; S.qi = 0; S.roamFar = false; S.blkStreak = 0; S.blockRun = 0; buildQueue();
           if (!(S.siteE >= 0 && S.siteE === S.siteWant)) say("roam: tới vùng mới " + S.pos.x.toFixed(0) + "," + S.pos.z.toFixed(0));
         }
       } else if (d <= 1.55) { S.target = null; }
@@ -754,7 +832,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     S.cands = []; S.candN = 0; S.candAt = 0; S.queue = []; S.qi = 0;
     S.roam = null; S.target = null; S.plan = null; S.planTick = 0;
     S.siteWant = -2; S.siteE = -1; S.siteLog = -1; S.siteWaitAt = 0; S.huntNoClue = undefined;
-    S.barren = 0; S.blockRun = 0; S.blkStreak = 0; S.stall = 0; S.dirTurn = 0; S.obs = []; S.blockPts = []; S.stuckN = 0; S.stuckFrom = null; S.locked = false; S.check = null; S.tried = [];
+    S.barren = 0; S.blockRun = 0; S.blkStreak = 0; S.stall = 0; S.lastOkAt = Date.now(); S.roamFar = false; S.lastFarRoam = 0; S.dirTurn = 0; S.obs = []; S.blockPts = []; S.stuckN = 0; S.stuckFrom = null; S.locked = false; S.check = null; S.tried = [];
     S.lastDigAt = 0; S.okSent = 0; S.digWait = 0; S.pending = new Map(); S.lastSent = null;
     S.holeFill = false; S.holeFillT = Date.now(); S.holeChk = 0; S.qAt = 0; S.pinAt = 0;
     S.over = false; S.sceneRound = null; S.dugLog = []; S.won = null;
@@ -790,6 +868,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         if (S.alive && !S.loops) startLoops();
         break;
       }
+      case "chat": { const nm = o.name || o.nm || "?"; if (o.id === -1 || o.name === "Last Dig") { say("server chat: " + (o.text || "")); if (/digging is paused|pvp is on/i.test(o.text || "")) { S.pvpMsg = Date.now(); S.pvpAt = Date.now(); } } break; }
       case "storm": {
         const st = o.state;
         if (st && st.ends) {
@@ -803,6 +882,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         if (S.target && p && Math.hypot(S.target[0]-p[0], S.target[1]-p[1]) < 2.5) S.target = null;
         const k = p ? key(p[0],p[1]) : null;
         if (o.why !== "blocked") { S.blockRun = 0; S.blkStreak = 0; }
+        if (o.ok) S.lastOkAt = Date.now();
         const wk = o.why || (o.ok ? "ok" : "noWhy");
         S.why[wk] = (S.why[wk]||0)+1;
         S.dugLog.push({n:o.n, why:wk, ok:o.ok, end:o.end||null, x:p?p[0]:null, z:p?p[1]:null, nh:p?p[3]:null});
@@ -812,8 +892,17 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
           if (o.found) { S.won = o.found; say("*** KHO BÁU: " + o.found.x + "," + o.found.z + " win=" + o.found.win + " prize=" + o.found.prize); if (o.found.win) { send({t:"claim", id:o.found.win}); say("đã gửi claim " + o.found.win); } }
         } else if (o.why === "blocked") { S.blocked++; if (k) S.grid.set(k,2); if (p) { markBlocked(p[0], p[1]); S.blockPts.push([p[0], p[1], Date.now()]); if (S.blockPts.length > 200) S.blockPts.splice(0, 50); }
           if (++S.blockRun >= 6) { S.blockRun = 0; S.blkStreak = (S.blkStreak || 0) + 1;
-            S.roam = S.blkStreak >= 2 ? roamPoint() : nearRoamPoint(); S.target = S.roam; S.queue = []; S.qi = 0;
-            say((S.blkStreak >= 2 ? "12 ô blocked liền → roam xa " : "6 ô blocked liền → đổi chỗ gần ") + S.roam.map(v=>Math.round(v)).join(",")); } }
+            const heading = S.target && !inPvp() && Math.hypot(S.target[0]-S.pos.x, S.target[1]-S.pos.z) > 4;
+            if (farRoamActive() || inPvp() || heading) { /* đang đi tới đích / PvP → giữ nguyên, không đổi target liên tục */ }
+            else {
+              const wantFar = S.blkStreak >= 2 || (Date.now() - (S.lastOkAt || 0) > 40000 && Date.now() - (S.lastFarRoam || 0) > 45000);
+              if (wantFar && Date.now() - (S.lastFarRoam || 0) > 45000) { startFarRoam("blocked liên tiếp " + S.blkStreak + " lần"); }
+              else {
+                S.roam = S.blkStreak >= 2 ? roamPoint() : nearRoamPoint(); S.target = S.roam; S.queue = []; S.qi = 0; S.plan = null; S.roamFar = false;
+                say("6 ô blocked liền → đổi chỗ gần " + S.roam.map(v=>Math.round(v)).join(","));
+              }
+            }
+          } }
         else if (o.why === "locked") { S.lockedN++; S.lastDigAt = Date.now()+3000;
           if (S.lockedN % 20 === 1) say("shovel locked " + S.lockedN + " lần (chờ check)" );
           if (S.lockedN % 25 === 0 && !S.check) { say("locked lâu mà không có check → mở lại socket"); try{S.ws.close();}catch{} } }
@@ -825,8 +914,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         else if (o.why === "fast") { S.fast++; S.digWait = 300; }
         else if (!o.ok && !o.why) {
           // server không kèm lý do -> PvP đang đánh nhau: thử lại mỗi 0.8s, xong fight là đào tiếp ngay
-          S.pausedN = (S.pausedN || 0) + 1;
-          if (S.pausedN === 1) say("dig bị chặn (PvP) → thử lại mỗi 0.8s");
+          S.pausedN = (S.pausedN || 0) + 1; S.pvpAt = Date.now();
+          if (S.pausedN === 1) say("dig bị chặn (PvP) → chạy vùng ít đào + vung xẻng mỗi 0.8s");
           S.digWait = 800;
           if (k) S.grid.delete(k);
         }
@@ -933,7 +1022,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       case "free":
         S.locked = false; S.check = null; S.tried = [];
         break;
-      case "unknown": case "online": case "release": break;
+      case "unknown": case "online": case "release": case "blows": case "petAct": case "poll": case "names": case "wish": case "air": break;
       default:
         if (!S.unknown[o.t]) { S.unknown[o.t] = 1; say("loại chưa biết: " + o.t + " " + JSON.stringify(o).slice(0,160)); }
         else S.unknown[o.t]++;
@@ -961,8 +1050,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     const ws = new WebSocket("wss://lastdig.com/play");
     S.ws = ws; ws.binaryType = "arraybuffer";
     ws.onopen = () => {
-      if (S.enter) { const e = S.enter; S.enter = null; send({ t: "enter", name: e.name, turnstile: e.tok, v: V }); }
-      else send({t:"resume", id: S.id || localStorage.getItem("ld-visit"), v:V, page:true});
+      if (S.enter) { const e = S.enter; S.enter = null; send({ t: "enter", name: e.name, turnstile: e.tok, v: V, pvp: true, blows: true, polls: true }); }
+      else send({t:"resume", id: S.id || localStorage.getItem("ld-visit"), v:V, page:true, pvp:true, blows:true, polls:true});
     };
     ws.onmessage = (ev) => {
       if (typeof ev.data === "string") { let o; try{o=JSON.parse(ev.data);}catch{return;} onJSON(o); }
