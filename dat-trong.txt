@@ -400,11 +400,11 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (hh && !regionOK([x, z], hh)) continue;
       if (blkNear(x, z, 5) > 0) continue;
       const dh = holeDensity(x, z, 12);
-      if (dh <= 0) continue;                           // phải có hố quanh 12m = đất đào được
+      if (dh < 3) continue;                            // cần cụm hố đủ lớn quanh 12m = đất đào được
       const d8 = holeDensity(x, z, 8);
-      if (d8 > 9) continue;                            // vùng quá dày hố → hết chỗ đào
-      if (nearHoles(x, z, 1.8).length) continue;       // không đứng đúng chỗ có hố
-      const sc = Math.min(dh, 24) - d8 * 1.6 - Math.abs(r - 28) * 0.12 - blkNear(x, z, 16) * 8;
+      if (d8 > 8) continue;                            // vùng quá dày hố → hết chỗ đào
+      if (nearHoles(x, z, 2.0).length) continue;       // không đứng đúng chỗ có hố
+      const sc = Math.min(dh, 24) - d8 * 2 - Math.abs(r - 28) * 0.12 - blkNear(x, z, 16) * 8;
       if (sc > bs) { bs = sc; best = [x, z]; }
     }
     if (!best) { const rp = roamPoint(); return rp; }
@@ -441,6 +441,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         const d12 = holeDensity(x, z, 12);
         if (d12 === 0) continue;
         const d8 = holeDensity(x, z, 8);
+        if (d8 > 9) continue;                           // vùng quá dày hố → hết chỗ đào
+        if (nearHoles(x, z, 2.0).length) continue;
         if (blkNear(x, z, 4)) continue;                 // sát điểm vừa blocked → đất không đào được
         const sc = Math.min(d12, 30) - d8 * 1.6 - blkNear(x, z, 14) * 6;
         if (sc > bs) { bs = sc; best = [x, z]; }
@@ -752,7 +754,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     S.cands = []; S.candN = 0; S.candAt = 0; S.queue = []; S.qi = 0;
     S.roam = null; S.target = null; S.plan = null; S.planTick = 0;
     S.siteWant = -2; S.siteE = -1; S.siteLog = -1; S.siteWaitAt = 0; S.huntNoClue = undefined;
-    S.barren = 0; S.blockRun = 0; S.stall = 0; S.dirTurn = 0; S.obs = []; S.blockPts = []; S.stuckN = 0; S.stuckFrom = null; S.locked = false; S.check = null; S.tried = [];
+    S.barren = 0; S.blockRun = 0; S.blkStreak = 0; S.stall = 0; S.dirTurn = 0; S.obs = []; S.blockPts = []; S.stuckN = 0; S.stuckFrom = null; S.locked = false; S.check = null; S.tried = [];
     S.lastDigAt = 0; S.okSent = 0; S.digWait = 0; S.pending = new Map(); S.lastSent = null;
     S.holeFill = false; S.holeFillT = Date.now(); S.holeChk = 0; S.qAt = 0; S.pinAt = 0;
     S.over = false; S.sceneRound = null; S.dugLog = []; S.won = null;
@@ -800,7 +802,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         const p = S.pending.get(o.n); S.pending.delete(o.n);
         if (S.target && p && Math.hypot(S.target[0]-p[0], S.target[1]-p[1]) < 2.5) S.target = null;
         const k = p ? key(p[0],p[1]) : null;
-        if (o.why !== "blocked") S.blockRun = 0;
+        if (o.why !== "blocked") { S.blockRun = 0; S.blkStreak = 0; }
         const wk = o.why || (o.ok ? "ok" : "noWhy");
         S.why[wk] = (S.why[wk]||0)+1;
         S.dugLog.push({n:o.n, why:wk, ok:o.ok, end:o.end||null, x:p?p[0]:null, z:p?p[1]:null, nh:p?p[3]:null});
@@ -809,7 +811,9 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
           S.ok++; S.okPts = S.okPts || []; S.okPts.push([p ? p[0] : S.pos.x, p ? p[1] : S.pos.z, Date.now()]); if (S.okPts.length > 8) S.okPts.shift(); S.digWait = 3650; S.okSent = S.lastDigAt; S.lastOkEnd = o.end || null; S.barren = 0; S.blockRun = 0; if (k) S.grid.set(k,1);
           if (o.found) { S.won = o.found; say("*** KHO BÁU: " + o.found.x + "," + o.found.z + " win=" + o.found.win + " prize=" + o.found.prize); if (o.found.win) { send({t:"claim", id:o.found.win}); say("đã gửi claim " + o.found.win); } }
         } else if (o.why === "blocked") { S.blocked++; if (k) S.grid.set(k,2); if (p) { markBlocked(p[0], p[1]); S.blockPts.push([p[0], p[1], Date.now()]); if (S.blockPts.length > 200) S.blockPts.splice(0, 50); }
-          if (++S.blockRun >= 6) { S.blockRun = 0; S.roam = nearRoamPoint(); S.target = S.roam; S.queue = []; S.qi = 0; say("6 ô blocked liền → đổi chỗ gần " + S.roam.map(v=>Math.round(v)).join(",")); } }
+          if (++S.blockRun >= 6) { S.blockRun = 0; S.blkStreak = (S.blkStreak || 0) + 1;
+            S.roam = S.blkStreak >= 2 ? roamPoint() : nearRoamPoint(); S.target = S.roam; S.queue = []; S.qi = 0;
+            say((S.blkStreak >= 2 ? "12 ô blocked liền → roam xa " : "6 ô blocked liền → đổi chỗ gần ") + S.roam.map(v=>Math.round(v)).join(",")); } }
         else if (o.why === "locked") { S.lockedN++; S.lastDigAt = Date.now()+3000;
           if (S.lockedN % 20 === 1) say("shovel locked " + S.lockedN + " lần (chờ check)" );
           if (S.lockedN % 25 === 0 && !S.check) { say("locked lâu mà không có check → mở lại socket"); try{S.ws.close();}catch{} } }
