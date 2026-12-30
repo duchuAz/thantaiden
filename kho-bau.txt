@@ -1035,5 +1035,5 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   return LD;
 })();
 
-/* auto start sau khi dán (mode hunt: tự lọc theo clue + tự lấy note ở 4 site) */
+/* auto start sau khi dán */
 window.LD.start("hunt");
