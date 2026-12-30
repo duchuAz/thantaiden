@@ -1,21 +1,19 @@
 /* =====================================================================
- * LAST DIG — BOT ĐẤT TRỐNG (bản dán vào Console trình duyệt)
+ * LAST DIG — BOT v2 (bản dán vào Console trình duyệt)
  * Cách dùng: mở https://lastdig.com/ (đã đăng nhập), F12 -> Console,
  *            dán TOÀN BỘ file này -> Enter.  Bot tự kết nối (resume) + tự đào.
- * Chiến lược: KHÔNG dùng clue/note — ưu tiên vùng ít hố nhất (đất trống),
- *             đào điểm cách hố cũ >= 2m, gặp blocked nhiều → roam tìm đất trống khác.
- * Lệnh sau khi dán:  LD.stop() | LD.status() | LD.mode("empty"|"farm") | LD.state
+ * Lệnh sau khi dán:  LD.stop() | LD.status() | LD.hunt() | LD.mode("farm"|"hunt") | LD.state
+ * Mode "hunt": tự lọc vùng đào theo clue/note + tự đi 4 site (harbour,mills,temple,wreck) lấy note
+ *              khi clue mở (clue đầu tiên mở ở mốc 120k digs toàn server). Chưa có clue → đào như farm.
  * ===================================================================== */
 try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
 /* =====================================================================
- * Last Dig — bot ĐÀO ĐẤT TRỐNG (bản riêng, không dùng clue/hunt filter)
- * Chiến lược: bỏ qua vùng xác suất theo clue — cứ tìm vùng ÍT HỐ (đất trống)
- *   nhất trong vành đai gần, đi tới đó và spam đào điểm chưa có hố quanh 2m.
+ * Last Dig — bot tự đào (chạy trong tab lastdig.com)
  *
  *   LD.start()      vào round (resume phiên sẵn có) + bắt đầu đào
  *   LD.stop()       dừng
  *   LD.status()     xem trạng thái
- *   LD.mode("empty"|"farm")   (mặc định "empty" — đào đất trống)
+ *   LD.mode("hunt"|"farm"|"notes")
  *   LD.box(x0,z0,x1,z1)   vùng quét (mặc định: cả đảo)
  *
  * Ghi chú kỹ thuật đã đo được trên server:
@@ -95,7 +93,12 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     return { round: h.round, riddles: h.riddles, clues: cl, notes: nt, sitesReady: ready, notesTodo: todo,
              regionPct: n ? +(inR / n * 100).toFixed(1) : null, noClue: cl.length === 0 };
   }
-  function huntFilter() { return null; }               // bản đất trống: KHÔNG lọc theo clue/note
+  function huntFilter() {                              // hunt + đã có clue/note
+    if (S.mode !== "hunt" || !S.scene || !S.scene.hunt) return null;
+    const h = S.scene.hunt;
+    const on = (h.clues && h.clues.length) || (h.notes || []).some(v => v != null);
+    return on ? h : null;
+  }
 
   /* ---- từ điển nhóm cho anti-bot check "word that doesn't belong" ---- */
   const CATS = {
@@ -219,7 +222,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     alive:false, ws:null, id:null, round:null, scene:null, clock:0, t0:0, put:0,
     pos:{x:0,z:0,yaw:0}, digs:0, ok:0, blocked:0, taken:0, far:0, fast:0, finds:0, gold:0, xp:0,
     nextN:nextNBase(), lastDigAt:0, pending:new Map(), grid:new Map(), why:{}, dugLog:[],
-    target:null, queue:[], qi:0, mode:"empty", log:[], errors:[], box:ISLAND.slice(), step:STEP,
+    target:null, queue:[], qi:0, mode:"farm", log:[], errors:[], box:ISLAND.slice(), step:STEP,
     won:null, siteIdx:0, lastSceneAt:0, stall:0, cap:80000, holeMap:new Map(), holeIdx:new Map(), holeCnt:0, cands:[], candAt:0, candN:0, probeK:0, blockRun:0, wander:0, wanderAt:0, visit:new Map(), noDig:new Set(), holeFill:false, holeFillT:0,
     stepLen:STEP_LEN, pauseUntil:0, digWait:0, barren:0, roam:null, pausedN:0, obs:[], blockPts:[], stuckN:0, stuckFrom:null, walk:new Map(), plan:null, planTick:0, lastSent:null, pins:[], pinAt:0, backAt:0, dirTurn:0, backs:0,
     check:null, checks:0, hudT:0, answered:new Set(), locked:false, lockedN:0, restUntil:0, tried:[], unknown:{}, lastRound:null,
@@ -243,27 +246,52 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     return b;
   }
   function buildQueue() {
-    // hàng đợi = các nút lưới 1.6m ĐẤT TRỐNG (không có hố trong 2m) quanh vị trí, gần trước
-    const st = S.step, b = S.box.map(v => +Q02(v).toFixed(2));
-    const W = 90;
-    const x0 = Math.max(b[0], S.pos.x - W), x1 = Math.min(b[2], S.pos.x + W);
-    const z0 = Math.max(b[1], S.pos.z - W), z1 = Math.min(b[3], S.pos.z + W);
+    const st = S.step;
+    const hunt = S.scene && S.scene.hunt;
+    const useClue = (S.mode === "hunt") && hunt;
+    let b = useClue ? clueBox(S.box, hunt) : S.box.slice();
+    b = b.map(v => +Q02(v).toFixed(2));
+    // cửa sổ quanh vị trí hiện tại
+    const W = 180;
+    const cl = [Math.max(b[0], S.pos.x - W), Math.max(b[1], S.pos.z - W), Math.min(b[2], S.pos.x + W), Math.min(b[3], S.pos.z + W)];
+    if (cl[2] >= cl[0] && cl[3] >= cl[1]) b = cl.map(v => +Q02(v).toFixed(2));   // pos ngoài box (vd ngoài vùng clue) → dùng cả box
+    const nx = Math.max(1, Math.floor((b[2] - b[0]) / st + 1e-6) + 1);
+    const nz = Math.max(1, Math.floor((b[3] - b[1]) / st + 1e-6) + 1);
+    const r0 = Math.max(0, Math.min(nz - 1, Math.round((S.pos.z - b[1]) / st)));
+    // thứ tự hàng: từ hàng gần người chơi nhất đi 1 chiều, rồi chiều còn lại
+    const rows = [];
+    for (let r = r0; r < nz; r++) rows.push(r);
+    for (let r = r0 - 1; r >= 0; r--) rows.push(r);
     const arr = [];
-    const nx = Math.max(1, Math.floor((x1 - x0) / st) + 1), nz = Math.max(1, Math.floor((z1 - z0) / st) + 1);
+    const cStart = Math.max(0, Math.min(nx - 1, Math.round((S.pos.x - b[0]) / st)));
+    let dir = (S.pos.x - b[0]) <= (b[2] - S.pos.x) ? 1 : -1;
+    let fromEdge = false;
     outer:
-    for (let ix = 0; ix < nx; ix++) for (let iz = 0; iz < nz; iz++) {
-      const x = +Q02(x0 + ix * st).toFixed(2), z = +Q02(z0 + iz * st).toFixed(2);
-      if (x < ISLAND[0] || x > ISLAND[2] || z < ISLAND[1] || z > ISLAND[3]) continue;
-      const kk = key(x, z);
-      if (S.grid.has(kk)) continue;
-      if (S.noDig.has(bkey(x, z))) continue;
-      if (nearHoles(x, z, 2.0).length) continue;         // đất trống: quanh 2m không có hố
-      arr.push([x, z]); if (arr.length >= S.cap) break outer;
+    for (let k = 0; k < rows.length; k++) {
+      const z = +Q02(b[1] + rows[k] * st).toFixed(2);
+      if (!fromEdge) {
+        for (let c = cStart; c >= 0 && c < nx; c += dir) {
+          const x = +Q02(b[0] + c * st).toFixed(2);
+          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || holeDensity(x, z, 12) > 0)) {
+            arr.push([x, z]); if (arr.length >= S.cap) break outer;
+          }
+        }
+        fromEdge = true;
+      } else {
+        const c0 = dir > 0 ? 0 : nx - 1, c1 = dir > 0 ? nx - 1 : 0;
+        for (let c = c0; ; c += dir) {
+          const x = +Q02(b[0] + c * st).toFixed(2);
+          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || holeDensity(x, z, 12) > 0)) {
+            arr.push([x, z]); if (arr.length >= S.cap) break outer;
+          }
+          if (c === c1) break;
+        }
+      }
+      dir = -dir;
     }
-    arr.sort((u, v) => d2(S.pos, u) - d2(S.pos, v));
     S.queue = arr; S.qi = 0;
-    const ql = arr.length + "|empty|" + JSON.stringify(S.box || 0);
-    if (S.lastQLog !== ql) { S.lastQLog = ql; say("lập bản đồ đất trống: " + arr.length + " ô"); }
+    const ql = arr.length + "|" + S.mode + "|" + (useClue ? 1 : 0) + "|" + JSON.stringify(S.box || 0);
+    if (S.lastQLog !== ql) { S.lastQLog = ql; say("lập bản đồ: " + arr.length + " ô (" + S.mode + (useClue ? ", lọc theo clue" : "") + ")"); }
   }
   function nextTarget() {
     if (S.qi >= S.queue.length) { buildQueue(); S.qi = 0; }
@@ -358,41 +386,89 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     }
     return best;
   }
-  function roamPoint() {
-    // tìm vùng ĐẤT TRỐNG (mật độ hố thấp nhất) trong vành đai gần (28..170 m)
+  /* chọn điểm gần (14..55 m) để đổi chỗ nhanh: ưu tiên quanh hố có sẵn (đất đào được), tránh chỗ vừa blocked */
+  function nearRoamPoint() {
+    const hh = huntFilter();
     const cx = S.pos.x, cz = S.pos.z;
     const bp = (S.blockPts || []).filter(b => Date.now() - b[2] < 120000);
     const blkNear = (x, z, r) => { let n = 0; for (const b of bp) if ((b[0]-x)*(b[0]-x) + (b[1]-z)*(b[1]-z) <= r*r) n++; return n; };
-    let best = null, bs = 1e18;
-    for (let r = 28; r <= 170; r += 12) {
-      for (let k = 0; k < 20; k++) {
-        const a = k * 0.3142 + Math.random() * 0.3;
+    let best = null, bs = -1e9;
+    for (let k = 0; k < 48; k++) {
+      const a = Math.random() * Math.PI * 2, r = 14 + Math.random() * 41;
+      const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+      if (x < ISLAND[0]+8 || x > ISLAND[2]-8 || z < ISLAND[1]+8 || z > ISLAND[3]-8) continue;
+      if (hh && !regionOK([x, z], hh)) continue;
+      if (blkNear(x, z, 5) > 0) continue;
+      const dh = holeDensity(x, z, 12);
+      if (dh <= 0) continue;                           // phải có hố quanh 12m = đất đào được
+      const d8 = holeDensity(x, z, 8);
+      if (d8 > 9) continue;                            // vùng quá dày hố → hết chỗ đào
+      if (nearHoles(x, z, 1.8).length) continue;       // không đứng đúng chỗ có hố
+      const sc = Math.min(dh, 24) - d8 * 1.6 - Math.abs(r - 28) * 0.12 - blkNear(x, z, 16) * 8;
+      if (sc > bs) { bs = sc; best = [x, z]; }
+    }
+    if (!best) { const rp = roamPoint(); return rp; }
+    return [+(best[0] + (Math.random()-.5)*4).toFixed(1), +(best[1] + (Math.random()-.5)*4).toFixed(1)];
+  }
+  function roamPoint() {
+    // tìm vành đai GẦN NHẤT (24..140 m) có hố (đất đào được) với mật độ vừa phải (chưa nát)
+    const hh = huntFilter();
+    const cx = S.pos.x, cz = S.pos.z;
+    if (hh && !regionOK([cx, cz], hh)) { const np = nearestRegionPoint(); if (np) return [+np[0].toFixed(1), +np[1].toFixed(1)]; }
+    const bp = (S.blockPts || []).filter(b => Date.now() - b[2] < 300000);
+    const blkNear = (x, z, r) => { let n = 0; for (const b of bp) if ((b[0]-x)*(b[0]-x) + (b[1]-z)*(b[1]-z) <= r*r) n++; return n; };
+    // ưu tiên quanh điểm vừa đào được (đất đào được thường thành cụm)
+    const okp = (S.okPts || []).filter(o => Date.now() - o[2] < 1800000);
+    for (let i = okp.length - 1; i >= 0; i--) {
+      const o = okp[i];
+      if (Math.hypot(o[0]-cx, o[1]-cz) > 140) continue;
+      for (let k = 0; k < 14; k++) {
+        const a = Math.random() * Math.PI * 2, r = 8 + Math.random() * 20;
+        const x = o[0] + Math.cos(a) * r, z = o[1] + Math.sin(a) * r;
+        if (hh && !regionOK([x, z], hh)) continue;
+        if (blkNear(x, z, 4)) continue;
+        if (holeDensity(x, z, 10) === 0) continue;
+        return [+x.toFixed(1), +z.toFixed(1)];
+      }
+    }
+    for (let r = 16; r <= 150; r += 14) {
+      let best = null, bs = -1e9;
+      for (let k = 0; k < 16; k++) {
+        const a = k * 0.3927 + Math.random() * 0.35;
         const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
         if (x < ISLAND[0]+8 || x > ISLAND[2]-8 || z < ISLAND[1]+8 || z > ISLAND[3]-8) continue;
-        if (blkNear(x, z, 6) > 0) continue;
-        const dh = holeDensity(x, z, 16);
-        const sc = dh * 2 + r * 0.06 + blkNear(x, z, 14) * 3;
-        if (sc < bs) { bs = sc; best = [x, z]; }
+        if (hh && !regionOK([x, z], hh)) continue;
+        const d12 = holeDensity(x, z, 12);
+        if (d12 === 0) continue;
+        const d8 = holeDensity(x, z, 8);
+        if (blkNear(x, z, 4)) continue;                 // sát điểm vừa blocked → đất không đào được
+        const sc = Math.min(d12, 30) - d8 * 1.6 - blkNear(x, z, 14) * 6;
+        if (sc > bs) { bs = sc; best = [x, z]; }
       }
+      if (best && bs >= 2) return [+(best[0] + (Math.random()-.5)*6).toFixed(1), +(best[1] + (Math.random()-.5)*6).toFixed(1)];
     }
-    if (!best) {
-      let bd = 1e18;
-      for (let i = 0; i < 200; i++) {
-        const x = ISLAND[0]+20 + Math.random()*(ISLAND[2]-ISLAND[0]-40);
-        const z = ISLAND[1]+20 + Math.random()*(ISLAND[3]-ISLAND[1]-40);
-        const d = holeDensity(x, z, 16) * 2 + Math.hypot(x-cx, z-cz) * 0.05;
-        if (d < bd) { bd = d; best = [x, z]; }
+    // random địa điểm bất kỳ trên đảo (25%) → khám phá vùng mới, tránh chỉ quanh cụm hố cũ
+    const randIsland = () => {
+      for (let i = 0; i < 120; i++) {
+        const x = ISLAND[0]+10 + Math.random()*(ISLAND[2]-ISLAND[0]-20);
+        const z = ISLAND[1]+10 + Math.random()*(ISLAND[3]-ISLAND[1]-20);
+        if (hh && !regionOK([x, z], hh)) continue;
+        if (S.holeCnt >= 200 && holeDensity(x, z, 16) === 0) continue;   // tránh vùng không có hố (đất chết)
+        return [x, z];
       }
+      return null;
+    };
+    if (Math.random() < 0.08) { const rp = randIsland(); if (rp) { say("roam: random địa điểm trên đảo " + rp.map(v=>Math.round(v)).join(",")); return [+rp[0].toFixed(1), +rp[1].toFixed(1)]; } }
+    // fallback: điểm ngẫu nhiên 60-320m
+    for (let i = 0; i < 36; i++) {
+      const a = Math.random() * Math.PI * 2, r = 60 + Math.random() * 260;
+      const x = cx + Math.cos(a) * r, z = cz + Math.sin(a) * r;
+      if (x < ISLAND[0]+8 || x > ISLAND[2]-8 || z < ISLAND[1]+8 || z > ISLAND[3]-8) continue;
+      if (hh && !regionOK([x, z], hh)) continue;
+      if (holeDensity(x, z, 12) > 0 && !blkNear(x, z, 4)) return [+x.toFixed(1), +z.toFixed(1)];
     }
-    if (!best) best = [cx + 25, cz];
-    // random địa điểm bất kỳ trên đảo (25%) → khám phá đất trống vùng mới
-    if (Math.random() < 0.25) {
-      const x = ISLAND[0]+10 + Math.random()*(ISLAND[2]-ISLAND[0]-20);
-      const z = ISLAND[1]+10 + Math.random()*(ISLAND[3]-ISLAND[1]-20);
-      say("roam: random địa điểm trên đảo " + Math.round(x) + "," + Math.round(z));
-      return [+x.toFixed(1), +z.toFixed(1)];
-    }
-    return [+(best[0] + (Math.random()-.5)*4).toFixed(1), +(best[1] + (Math.random()-.5)*4).toFixed(1)];
+    { const rp = randIsland(); if (rp) return [+rp[0].toFixed(1), +rp[1].toFixed(1)]; }
+    return [+(cx + 25).toFixed(1), +cz.toFixed(1)];
   }
 
   /* ---- đọc binary beat: danh sách tất cả hố đã đào (server stream 6000+1500 mỗi gói) ---- */
@@ -432,20 +508,32 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   }
   function rebuildCands() {
     S.candAt = Date.now();
-    const W = 26, st = S.step, arr = [];
-    const nx = Math.floor(2 * W / st), x0 = S.pos.x - W, z0 = S.pos.z - W;
-    for (let ix = 0; ix <= nx; ix++) for (let iz = 0; iz <= nx; iz++) {
-      const x = +Q02(x0 + ix * st).toFixed(2), z = +Q02(z0 + iz * st).toFixed(2);
-      if (x < ISLAND[0] || x > ISLAND[2] || z < ISLAND[1] || z > ISLAND[3]) continue;
-      const kk = key(x, z);
-      if (S.grid.has(kk)) continue;
-      if (S.noDig.has(bkey(x, z))) continue;
-      if (nearHoles(x, z, 2.0).length) continue;          // ĐẤT TRỐNG: không có hố quanh 2m
-      if (nearBlk(x, z, 1.8)) continue;
-      arr.push([x, z]);
+    const hh = huntFilter();
+    const W = 42;
+    const seen = new Set(), arr = [];
+    const i0 = Math.floor((S.pos.x-W)/4), i1 = Math.floor((S.pos.x+W)/4), j0 = Math.floor((S.pos.z-W)/4), j1 = Math.floor((S.pos.z+W)/4);
+    const RAD = [1.7, 1.9, 2.0, 1.6, 1.8];
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      const a = S.holeIdx.get(i + "," + j); if (!a) continue;
+      for (const h of a) {
+        for (let q = 0; q < 12; q++) {
+          const ang = q * Math.PI / 6, r = RAD[q % RAD.length];
+          const x = Math.round((h[0] + Math.cos(ang)*r)*50)/50, z = Math.round((h[1] + Math.sin(ang)*r)*50)/50;
+          if (x < ISLAND[0] || x > ISLAND[2] || z < ISLAND[1] || z > ISLAND[3]) continue;
+          const kk = key(x, z);
+          if (seen.has(kk) || S.grid.has(kk)) continue;
+          if (nearHoles(x, z, 1.5).length) continue;
+          if (S.noDig.has(bkey(x,z))) continue;
+          if (nearBlk(x, z, 1.8)) continue;
+          if (holeDensity(x, z, 8) > 9) continue;          // vùng quá dày hố → hết chỗ đào, bỏ qua
+          if (hh && !regionOK([x, z], hh)) continue;
+          seen.add(kk);
+          arr.push([x, z]);
+        }
+      }
     }
     arr.sort((u, v) => d2(S.pos, u) - d2(S.pos, v));
-    S.cands = arr.slice(0, 500); S.candN = arr.length;
+    S.cands = arr; S.candN = arr.length;
   }
 
   function inStorm() {
@@ -466,13 +554,15 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     for (let i = 0; i < C.length && i < 400; i++) {
       const p = C[i]; if (!p) break;
       if (S.grid.has(key(p[0], p[1]))) continue;
+      if (holeDensity(p[0], p[1], 8) > 9) continue;        // tránh vùng quá dày hố
       const d = Math.hypot(p[0]-S.pos.x, p[1]-S.pos.z);
       if (d <= 1.6 && d < bd) { bd = d; best = p; }
     }
     if (best) { tryDig(best[0], best[1]); return; }
     const hh = huntFilter();
     const few = S.holeCnt < 200;                          // đầu round mới: chưa có hố nào → đào mò quanh vị trí
-    if (!few && S.blockRun >= 4) return;                  // vừa blocked liên tiếp → đi tìm chỗ khác
+    if (!few && S.blockRun >= 6) return;                  // vừa blocked liên tiếp → đổi chỗ (roam ngay ở dug handler)
+    // vừa đi vừa đào: đất trống trên đường đi cũng thử đào luôn (bỏ điều kiện "quanh đây phải có hố")
     // spam đào quanh vị trí hiện tại: luôn ấn đào; ưu tiên điểm chưa có hố / chưa biết blocked
     let fallback = null;
     for (let q = 0; q < 14; q++) {
@@ -486,6 +576,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (nearHoles(x, z, 1.45).length) continue;                  // sát hố cũ → chắc chắn dug
       if (S.noDig.has(bkey(x,z))) continue;                        // vùng blocked đã biết
       if (nearBlk(x, z, 1.35)) continue;                           // sát điểm blocked gần đây → khỏi phí
+      if (holeDensity(x, z, 8) > 9) continue;                      // vùng quá dày hố → khỏi phí
       if (hh && !regionOK([x, z], hh)) continue;                   // hunt: chỉ đào trong vùng clue
       if (!fallback) fallback = [x, z];
       tryDig(x, z); return;
@@ -540,7 +631,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       S.wdAt = Date.now();
       const w = S.wd = S.wd || {};
       if (w.ok !== S.ok) { w.ok = S.ok; w.x = S.pos.x; w.z = S.pos.z; w.t = Date.now(); }
-      else if (!S.over && !inStorm() && !S.locked && Date.now() - S.lastDigAt > 60000 && Math.hypot(S.pos.x-(w.x||S.pos.x), S.pos.z-(w.z||S.pos.z)) < 2) {
+      else if (!S.over && !inStorm() && !S.locked && S.lastDigAt && Date.now() - S.lastDigAt > 60000 && Math.hypot(S.pos.x-(w.x||S.pos.x), S.pos.z-(w.z||S.pos.z)) < 2) {
         w.t = Date.now(); w.x = S.pos.x; w.z = S.pos.z;
         S.plan = null; S.planTick = 0; S.obs = []; S.walk.clear(); S.blockPts = []; S.stuckN = 0; S.stuckFrom = null;
         const rp = roamPoint();
@@ -551,7 +642,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     if (S.holeFill && !S.roam && Date.now() - (S.holeChk||0) > 4000) {
       S.holeChk = Date.now();
       if (S.holeCnt < 200) { /* đầu round: chưa có bản đồ hố → cứ đào mò tại chỗ */ }
-      else if (nearHoles(S.pos.x, S.pos.z, 18).length > 30) { S.roam = roamPoint(); S.target = S.roam; S.plan = null; say("vùng nhiều hố → roam tới đất trống " + S.roam.map(v=>Math.round(v)).join(",")); }
+      else if (!nearHoles(S.pos.x, S.pos.z, 18).length) { S.roam = roamPoint(); S.target = S.roam; S.plan = null; say("vùng không có hố → roam tới " + S.roam.map(v=>Math.round(v)).join(",")); }
     }
     // hunt: đang ở ngoài vùng clue/note → đi vào điểm gần nhất trong vùng
     if (S.mode === "hunt" && S.scene && S.scene.hunt && !S.roam) {
@@ -599,6 +690,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     // 2) đi tới mục tiêu (hoặc roam xa khi vùng này cằn)
     if (S.roam && Date.now() - (S.qAt || 0) > 4000) { S.qAt = Date.now(); rebuildCands(); }
     if (!S.target) S.target = S.roam || S.cands[0] || nextTarget();
+    if (!S.target && !S.over && S.holeCnt >= 200 && Date.now() - (S.tgtAt || 0) > 3000) { S.tgtAt = Date.now(); S.roam = roamPoint(); S.target = S.roam; say("hết target → roam " + S.roam.map(v=>Math.round(v)).join(",")); }
     if (S.target) {
       const tx = S.target[0], tz = S.target[1];
       const d = Math.hypot(tx-S.pos.x, tz-S.pos.z);
@@ -717,7 +809,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
           S.ok++; S.okPts = S.okPts || []; S.okPts.push([p ? p[0] : S.pos.x, p ? p[1] : S.pos.z, Date.now()]); if (S.okPts.length > 8) S.okPts.shift(); S.digWait = 3650; S.okSent = S.lastDigAt; S.lastOkEnd = o.end || null; S.barren = 0; S.blockRun = 0; if (k) S.grid.set(k,1);
           if (o.found) { S.won = o.found; say("*** KHO BÁU: " + o.found.x + "," + o.found.z + " win=" + o.found.win + " prize=" + o.found.prize); if (o.found.win) { send({t:"claim", id:o.found.win}); say("đã gửi claim " + o.found.win); } }
         } else if (o.why === "blocked") { S.blocked++; if (k) S.grid.set(k,2); if (p) { markBlocked(p[0], p[1]); S.blockPts.push([p[0], p[1], Date.now()]); if (S.blockPts.length > 200) S.blockPts.splice(0, 50); }
-          if (++S.blockRun >= 8) { S.blockRun = 0; S.roam = roamPoint(); S.target = S.roam; S.queue = []; S.qi = 0; say("8 ô blocked liền → roam tới đất trống " + S.roam.map(v=>Math.round(v)).join(",")); } }
+          if (++S.blockRun >= 6) { S.blockRun = 0; S.roam = nearRoamPoint(); S.target = S.roam; S.queue = []; S.qi = 0; say("6 ô blocked liền → đổi chỗ gần " + S.roam.map(v=>Math.round(v)).join(",")); } }
         else if (o.why === "locked") { S.lockedN++; S.lastDigAt = Date.now()+3000;
           if (S.lockedN % 20 === 1) say("shovel locked " + S.lockedN + " lần (chờ check)" );
           if (S.lockedN % 25 === 0 && !S.check) { say("locked lâu mà không có check → mở lại socket"); try{S.ws.close();}catch{} } }
@@ -984,5 +1076,5 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   return LD;
 })();
 
-/* auto start sau khi dán (mode empty: đào đất trống) */
-window.LD.start("empty");
+/* auto start sau khi dán */
+window.LD.start("farm");
