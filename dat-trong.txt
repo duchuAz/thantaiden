@@ -624,6 +624,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       const p = C[i]; if (!p) break;
       if (S.grid.has(key(p[0], p[1]))) continue;
       if (holeDensity(p[0], p[1], 8) > 9) continue;        // tránh vùng quá dày hố
+      if (nearBlk(p[0], p[1], 0.9) || S.noDig.has(bkey(p[0], p[1]))) continue;  // sát điểm blocked → khỏi phí
       const d = Math.hypot(p[0]-S.pos.x, p[1]-S.pos.z);
       if (d <= 1.6 && d < bd) { bd = d; best = p; }
     }
@@ -633,8 +634,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     if (!few && S.blockRun >= 6) return;                  // vừa blocked liên tiếp → đổi chỗ (roam ngay ở dug handler)
     // vừa đi vừa đào: đất trống trên đường đi cũng thử đào luôn (bỏ điều kiện "quanh đây phải có hố")
     // spam đào quanh vị trí hiện tại: luôn ấn đào; ưu tiên điểm chưa có hố / chưa biết blocked
-    let fallback = null;
-    for (let q = 0; q < 14; q++) {
+    let safeBest = null, safeSc = -1e9, riskyBest = null, riskySc = -1e9;
+    for (let q = 0; q < 24; q++) {
       S.probeK = (S.probeK || 0) + 1;
       const ang = S.probeK * 2.399963 + (S.probeK % 3) * 0.31;     // góc vàng → phân bố đều mọi hướng
       const r = 0.45 + ((S.probeK * 7) % 23) / 23 * 1.12;          // 0.45..1.57 m
@@ -643,12 +644,19 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       const kk = key(x, z);
       if (S.grid.has(kk)) continue;
       if (S.noDig.has(bkey(x,z))) continue;                        // vùng blocked đã biết
-      if (nearBlk(x, z, 1.35)) continue;                           // sát điểm blocked gần đây → khỏi phí
-      const soft = !nearHoles(x, z, 1.45).length && holeDensity(x, z, 8) <= 9 && (!hh || regionOK([x, z], hh));
-      if (soft) { tryDig(x, z); return; }                          // điểm ngon: đào ngay
-      if (!fallback) fallback = [x, z];                            // điểm tạm được: vẫn ấn đào liên tục
+      if (nearHoles(x, z, 1.42).length) continue;                  // sát hố cũ → server trả "dug", phí
+      const nb1 = nearBlk(x, z, 1.1), nb3 = nearBlk(x, z, 3.2);
+      const soft = !nb1 && holeDensity(x, z, 8) <= 9 && (!hh || regionOK([x, z], hh));
+      const sc = (soft ? 10 : -5) + (holeDensity(x, z, 2.3) > 0 ? 5 : 0) + (holeDensity(x, z, 12) > 0 ? 1 : 0)
+               - (nb1 ? 8 : 0) - (nb3 ? 3 : 0) - holeDensity(x, z, 8) * 0.08;
+      if (soft && !nb3 && sc > safeSc) { safeSc = sc; safeBest = [x, z]; }  // điểm an toàn: đào ngay (300ms)
+      else if (sc > riskySc) { riskySc = sc; riskyBest = [x, z]; }          // vùng nghi blocked: giãn nhịp ~0.9s
     }
-    if (fallback) { tryDig(fallback[0], fallback[1]); return; }    // đi đường / vùng dày hố vẫn ấn đào
+    if (safeBest) { tryDig(safeBest[0], safeBest[1]); return; }     // đất tốt: vừa đi vừa đào liên tục
+    if (riskyBest) {                                                // vùng blocked/khó: vẫn ấn nhưng không spam blocked
+      if (Date.now() - S.lastDigAt >= 900) { tryDig(riskyBest[0], riskyBest[1]); return; }
+      return;
+    }
     if (few && !S.roam && Date.now() - (S.blindMoveAt || 0) > 1500) {
       // bản đồ chưa có hố mà quanh pos hết chỗ mới → dời chỗ vài mét rồi đào mò tiếp
       S.blindMoveAt = Date.now();
