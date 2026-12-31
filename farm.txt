@@ -1262,8 +1262,9 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     S.ws = ws; ws.binaryType = "arraybuffer";
     ws.onopen = () => {
       if (S.ws !== ws) return;
-      if (S.enter) { const e = S.enter; S.enter = null; send({ t: "enter", name: e.name, turnstile: e.tok, v: V, area: 1, pvp: true, blows: true, polls: true, solid: true, scenes: true, maps: true, signs: true, deals: true, channel: "en" }); }
-      else send({t:"resume", id: S.id || localStorage.getItem("ld-visit"), v:V, page:true, area:1, pvp:true, blows:true, polls:true, solid:true, scenes:true, maps:true, signs:true, deals:true, channel:"en"});
+      const CAPS = { lands: ["island","bay","snow","canyon","jungle","volcano","pharaoh","test","large"], finds: true, mail: true, voice: true };
+      if (S.enter) { const e = S.enter; S.enter = null; send({ t: "enter", name: e.name, turnstile: e.tok, v: V, area: 1, ...CAPS, pvp: true, blows: true, polls: true, solid: true, scenes: true, maps: true, signs: true, deals: true, channel: "en" }); }
+      else send({t:"resume", id: S.id || localStorage.getItem("ld-visit"), v:V, page:true, area:1, ...CAPS, pvp:true, blows:true, polls:true, solid:true, scenes:true, maps:true, signs:true, deals:true, channel:"en"});
     };
     ws.onmessage = (ev) => {
       if (S.ws !== ws) return;
