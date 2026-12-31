@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Last Dig Farm Bot
 // @namespace    duchuAz/thantaiden
-// @version      1.1.0
+// @version      1.2.1
 // @description  Farm gold/xp tren lastdig.com (ban farm.txt): auto start, auto Play, auto reconnect
 // @author       duchuAz
 // @match        https://lastdig.com/*
@@ -13,7 +13,7 @@
 // ==/UserScript==
 
 (async () => {
-  console.log('[LastDigFarm] userscript v1.1 start', location.href);
+  console.log('[LastDigFarm] userscript v1.2 start', location.href);
   const sleep = (ms) => new Promise(r => setTimeout(r, ms));
   const toast = (msg) => { try { const d = document.createElement('div'); d.id='ld-farm-err'; d.style.cssText='position:fixed;left:8px;bottom:8px;z-index:2147483647;background:#a00;color:#fff;padding:8px 12px;font:12px monospace;border-radius:6px;max-width:80vw'; d.textContent = msg; document.body.appendChild(d); } catch(e){} };
   try {
@@ -199,7 +199,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   async function tsToken(sitekey, action) {
     if (!await loadTurnstile()) { say("không tải được Turnstile"); return null; }
     const host = document.createElement("div");
-    host.style.cssText = "position:fixed;left:-9999px;top:0;width:320px;height:120px;z-index:-1";
+    host.style.cssText = "position:fixed;left:8px;bottom:8px;width:300px;height:78px;z-index:2147483647;background:#fff";
     document.body.append(host);
     return await new Promise(res => {
       let done=false, wid=null;
@@ -207,30 +207,151 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       const t = setTimeout(()=>fin(null), 45000);
       try {
         wid = globalThis.turnstile.render(host, {
-          sitekey: sitekey || TS_SITE, action: action || "check", appearance: "interaction-only",
+          sitekey: sitekey || TS_SITE, action: action || "check", appearance: "always",
           size: "flexible", theme: "light", "response-field": false,
           callback: fin, "error-callback": () => (fin(null), true), "unsupported-callback": () => fin(null),
         });
       } catch(e) { fin(null); }
     });
   }
+  /* ---- tính biểu thức số học trong câu hỏi check ("How much is 4 + 9 + 3?") ---- */
+  function calcExpr(str) {
+    const t = String(str).toLowerCase()
+      .replace(/multiplied by/g, "*").replace(/divided by/g, "/")
+      .replace(/\bplus\b/g, "+").replace(/\bminus\b/g, "-").replace(/\btimes\b/g, "*")
+      .replace(/[×÷]/g, m => m === "×" ? "*" : "/")
+      .replace(/\sx\s/g, " * ")
+      .replace(/[^0-9+\-*/().]/g, "");
+    if (!/\d/.test(t) || !/[+\-*/]/.test(t)) return null;
+    let i = 0;
+    const factor = () => {
+      if (t[i] === "(") { i++; const v = expr(); if (t[i] !== ")") throw 0; i++; return v; }
+      if (t[i] === "-") { i++; return -factor(); }
+      if (t[i] === "+") { i++; return factor(); }
+      const j = i; while (i < t.length && /[0-9.]/.test(t[i])) i++;
+      if (j === i) throw 0; return parseFloat(t.slice(j, i));
+    };
+    const term = () => {
+      let v = factor();
+      while (t[i] === "*" || t[i] === "/") { const op = t[i++]; const r = factor(); v = op === "*" ? v * r : v / r; }
+      return v;
+    };
+    const expr = () => {
+      let v = term();
+      while (t[i] === "+" || t[i] === "-") { const op = t[i++]; const r = term(); v = op === "+" ? v + r : v - r; }
+      return v;
+    };
+    try { const v = expr(); return i === t.length && isFinite(v) ? v : null; } catch (e) { return null; }
+  }
+  /* ---- trả lời câu hỏi anti-bot mới (ask + words + list) ---- */
+  function askPick(c) {
+    const ask = c.ask || {};
+    const q = String(ask.en || ask.el || "").toLowerCase();
+    const wRaw = c.words || [];
+    const W = wRaw.map(w => Array.isArray(w) ? String(w[1] || w[0]) : String(w));
+    const W2 = wRaw.map(w => Array.isArray(w) ? [String(w[1] || w[0]), String(w[0])] : [String(w), String(w)]);
+    const L = (c.list || []).map(w => Array.isArray(w) ? String(w[1] || w[0]) : String(w));
+    const lc = x => String(x).toLowerCase().trim();
+    if (!q || !W.length) return -1;
+    const am = q.match(/(?:how much is|how much does|what is|what's|calculate|compute|how much)\s+(.+?)\??$/);
+    const av = calcExpr(am ? am[1] : q);
+    if (av != null) for (let i = 0; i < W.length; i++) { const n = Number(W[i]); if (isFinite(n) && Math.abs(n - av) < 1e-6) return i; }
+    const idxOfWord = (target) => {
+      const t = lc(target);
+      for (let i = 0; i < W.length; i++) if (lc(W[i]) === t || lc(W2[i][1]) === t) return i;
+      return -1;
+    };
+    if (W.every(x => /^-?\d+(\.\d+)?$/.test(x.trim()))) {
+      const nums = W.map(x => Number(x));
+      if (/largest|biggest|greatest|highest|maximum|\bmax\b/.test(q)) return nums.indexOf(Math.max(...nums));
+      if (/smallest|least|lowest|minimum|\bmin\b/.test(q)) return nums.indexOf(Math.min(...nums));
+      if (/\beven\b/.test(q)) return nums.findIndex(n => n % 2 === 0);
+      if (/\bodd\b/.test(q)) { const k = nums.findIndex(n => Math.abs(n % 2) === 1); if (k >= 0) return k; }
+      const gt = q.match(/(?:than|over)\s+(-?\d+)/);
+      if (gt && /more|greater|larger|bigger/.test(q)) { const k = nums.findIndex(n => n > +gt[1]); if (k >= 0) return k; }
+      if (gt && /less|smaller|under/.test(q)) { const k = nums.findIndex(n => n < +gt[1]); if (k >= 0) return k; }
+      const cl = q.match(/(?:closest|nearest)\s+to\s+(-?\d+)/);
+      if (cl) { let bi = 0; for (let i = 1; i < nums.length; i++) if (Math.abs(nums[i] - +cl[1]) < Math.abs(nums[bi] - +cl[1])) bi = i; return bi; }
+      if (/next|following|sequence|pattern/.test(q)) {
+        const seq = (q.match(/-?\d+/g) || []).map(Number);
+        if (seq.length >= 2) { const dd = seq[1] - seq[0]; let ok = true; for (let i = 2; i < seq.length; i++) if (seq[i] - seq[i-1] !== dd) ok = false;
+          if (ok) { const k = nums.indexOf(seq[seq.length-1] + dd); if (k >= 0) return k; } }
+      }
+    }
+    if (L.length && !/alphabet/.test(q)) {
+      if (/second|third|fourth|fifth|sixth|seventh|first|1st|2nd|3rd|4th|5th|6th|last/.test(q)) {
+        const ord = {first:0,"1st":0,second:1,"2nd":1,third:2,"3rd":2,fourth:3,"4th":3,fifth:4,"5th":4,sixth:5,"6th":5,seventh:6,last:L.length-1};
+        let pos = -1;
+        for (const k in ord) if (new RegExp("\\b" + k + "\\b").test(q)) { pos = ord[k]; break; }
+        if (pos < 0) {
+          const m = q.match(/(?:after|before|following|preceding)\s+([a-z\u0370-\u03ff\-]+)/);
+          if (m) { const j = L.map(lc).indexOf(m[1]); if (j >= 0) pos = /before|preceding/.test(q) ? j - 1 : j + 1; }
+        }
+        if (/not in the list/.test(q)) { for (let i = 0; i < W.length; i++) if (!L.map(lc).includes(lc(W[i]))) return i; }
+        else if (/in the list/.test(q) && pos < 0) { for (let i = 0; i < W.length; i++) if (L.map(lc).includes(lc(W[i]))) return i; }
+        else if (pos >= 0 && pos < L.length) { const k = idxOfWord(L[pos]); if (k >= 0) return k; }
+      }
+      if (/how many\s+(?:words|items|entries|things)/.test(q)) { const k = W.findIndex(x => Number(x) === L.length); if (k >= 0) return k; }
+      const ml = q.match(/how many letters.*?(?:word\s+|\bin\s+|does\s+)([a-z]+)/);
+      if (ml) { const k = W.findIndex(x => Number(x) === ml[1].length); if (k >= 0) return k; }
+      const mc = q.match(/how many\s+(.+?)\s+(?:are\s+)?(?:in|on)\s+the list/);
+      if (mc) {
+        const what = mc[1];
+        const DAYS = 'monday tuesday wednesday thursday friday saturday sunday';
+        const MONTHS = 'january february march april may june july august september october november december';
+        let pool = null, cnt = null;
+        if (/day|week/.test(what)) pool = DAYS;
+        else if (/month/.test(what)) pool = MONTHS;
+        else if (/vowel/.test(what)) cnt = L.join('').replace(/[^aeiou]/gi, '').length;
+        else if (/instrument|music/.test(what)) pool = CATS.music;
+        else if (/tool/.test(what)) pool = CATS.tools;
+        else if (/vehicle|transport/.test(what)) pool = CATS.vehicles;
+        else { const w1 = what.replace(/s$/, ''); for (const cat in CATS) if (cat === w1 || cat === what.trim()) { pool = CATS[cat]; break; } }
+        if (pool) cnt = L.filter(x => (' ' + pool + ' ').includes(' ' + lc(x) + ' ')).length;
+        if (cnt != null) {
+          const NUMW = ['zero','one','two','three','four','five','six','seven','eight','nine','ten','eleven','twelve'];
+          for (let i = 0; i < W.length; i++) { const v = lc(W[i]); if (v === String(cnt) || v === NUMW[cnt]) return i; }
+        }
+      }
+    }
+    if (/alphabet|comes? first|comes? last/.test(q)) {
+      const sorted = W.map((w, i) => [lc(w), i]).sort((a, b) => a[0] < b[0] ? -1 : 1);
+      return /last/.test(q) ? sorted[sorted.length - 1][1] : sorted[0][1];
+    }
+    if (/longest|most letters|most characters/.test(q)) { let bi = 0; W.forEach((w, i) => { if (w.length > W[bi].length) bi = i; }); return bi; }
+    if (/shortest|fewest letters|fewest characters/.test(q)) { let bi = 0; W.forEach((w, i) => { if (w.length < W[bi].length) bi = i; }); return bi; }
+    const mc2 = q.match(/which (?:word |one )?is (?:a|an) ([a-z ]+?)(?:\?|$)/);
+    if (mc2) {
+      const cat = mc2[1].trim().replace(/s$/, '');
+      let key = null; for (const k in CATS) if (k === cat || k === cat + 's') { key = k; break; }
+      if (key) {
+        const neg = /not/.test(q);
+        for (let i = 0; i < W.length; i++) { const has = catsOf(W[i]).includes(key); if (neg ? !has : has) return i; }
+      }
+    }
+    return -1;
+  }
   async function solveCheck() {
     const c = S.check; if (!c || !c.id || S.answered.has(c.id)) return;
     if (c.words) {
-      const p = oddPick(c.words);
       const ws = c.words.map(w => w[1] || w[0]);
-      let i = p ? p.i : -1;
+      let i = askPick(c);
+      let how = "ask";
+      if (i < 0) {
+        const p = oddPick(c.words);
+        if (p) { i = p.i; how = "nhóm " + p.cat; }
+      }
       if (i < 0) {                                   // heuristic chưa chắc → chờ LD.pick 6s, không thì đoán
         await new Promise(r => setTimeout(r, 6000));
         if (S.check !== c) return;
         const un = ws.map((w,k) => [catsOf(w).length, k]).sort((a,b)=>a[0]-b[0]);
-        i = un[0][1];
-        say("check: không chắc nhóm " + JSON.stringify(ws) + " → đoán «" + ws[i] + "»");
+        i = un[0][1]; how = "đoán";
+        say("check: không chắc " + JSON.stringify(ws) + " ask=" + JSON.stringify((c.ask||{}).en||"") + " → đoán «" + ws[i] + "»");
       }
       const tok = (c.site && globalThis.turnstile && globalThis.turnstile.render) ? await tsToken(c.site) : null;
       if (S.check !== c) return;
       S.answered.add(c.id); send({t:"answer", id:c.id, x:i, ...(tok?{token:tok}:{})});
-      say("check: trả lời «" + ws[i] + "» (" + (p? "nhóm " + p.cat : "đoán") + ") token=" + (tok?"có":"KHÔNG"));
+      say("check: trả lời «" + ws[i] + "» (" + how + ") token=" + (tok?"có":"KHÔNG"));
       S.tried.push(i);
       return;
     }
@@ -250,7 +371,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     pos:{x:0,z:0,yaw:0}, digs:0, ok:0, blocked:0, taken:0, far:0, fast:0, finds:0, gold:0, xp:0,
     nextN:nextNBase(), lastDigAt:0, lastOkAt:Date.now(), pending:new Map(), grid:new Map(), why:{}, dugLog:[],
     target:null, queue:[], qi:0, mode:"farm", log:[], errors:[], box:ISLAND.slice(), step:STEP,
-    won:null, siteIdx:0, lastSceneAt:0, stall:0, cap:80000, holeMap:new Map(), holeIdx:new Map(), holeCnt:0, cands:[], candAt:0, candN:0, probeK:0, blockRun:0, wander:0, wanderAt:0, visit:new Map(), noDig:new Set(), holeFill:false, holeFillT:0,
+    won:null, siteIdx:0, lastSceneAt:0, stall:0, cap:80000, holeMap:new Map(), holeIdx:new Map(), holeCnt:0, ovCells:new Set(), ovByTile:new Map(), tileRows:new Set(), cands:[], candAt:0, candN:0, probeK:0, blockRun:0, wander:0, wanderAt:0, visit:new Map(), noDig:new Set(), holeFill:false, holeFillT:0,
     stepLen:STEP_LEN, pauseUntil:0, digWait:0, barren:0, roam:null, pausedN:0, obs:[], blockPts:[], stuckN:0, stuckFrom:null, walk:new Map(), plan:null, planTick:0, lastSent:null, pins:[], pinAt:0, backAt:0, dirTurn:0, backs:0,
     check:null, checks:0, hudT:0, answered:new Set(), locked:false, lockedN:0, restUntil:0, tried:[], unknown:{}, lastRound:null,
   };
@@ -299,7 +420,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (!fromEdge) {
         for (let c = cStart; c >= 0 && c < nx; c += dir) {
           const x = +Q02(b[0] + c * st).toFixed(2);
-          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || (holeDensity(x, z, 12) > 0 && holeDensity(x, z, 8) <= 9))) {
+          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && !nearOv(x, z, 1.7) && (S.holeCnt < 200 || (holeDensity(x, z, 12) > 0 && holeDensity(x, z, 8) <= 9))) {
             arr.push([x, z]); if (arr.length >= S.cap) break outer;
           }
         }
@@ -308,7 +429,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         const c0 = dir > 0 ? 0 : nx - 1, c1 = dir > 0 ? nx - 1 : 0;
         for (let c = c0; ; c += dir) {
           const x = +Q02(b[0] + c * st).toFixed(2);
-          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && (S.holeCnt < 200 || (holeDensity(x, z, 12) > 0 && holeDensity(x, z, 8) <= 9))) {
+          if (!S.grid.get(key(x, z)) && (!useClue || regionOK([x, z], hunt)) && !nearOv(x, z, 1.7) && (S.holeCnt < 200 || (holeDensity(x, z, 12) > 0 && holeDensity(x, z, 8) <= 9))) {
             arr.push([x, z]); if (arr.length >= S.cap) break outer;
           }
           if (c === c1) break;
@@ -428,7 +549,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         if (d12 < 3) continue;
         const d8 = holeDensity(x, z, 8);
         if (d8 > 8) continue;
-        if (nearHoles(x, z, 2.0).length) continue;
+        if (nearHoles(x, z, 2.0).length || nearOv(x, z, 2.0)) continue;
         if (nearBlk(x, z, 5)) continue;
         const sc = Math.min(d12, 20) - d8 * 2 - d * 0.03;
         cand.push([sc, x, z]);
@@ -469,7 +590,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (dh < 3) continue;                            // cần cụm hố đủ lớn quanh 12m = đất đào được
       const d8 = holeDensity(x, z, 8);
       if (d8 > 8) continue;                            // vùng quá dày hố → hết chỗ đào
-      if (nearHoles(x, z, 2.0).length) continue;       // không đứng đúng chỗ có hố
+      if (nearHoles(x, z, 2.0).length || nearOv(x, z, 2.0)) continue;       // không đứng đúng chỗ có hố
       const sc = Math.min(dh, 24) - d8 * 2 - Math.abs(r - 28) * 0.12 - blkNear(x, z, 16) * 8;
       if (sc > bs) { bs = sc; best = [x, z]; }
     }
@@ -508,7 +629,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         if (d12 === 0) continue;
         const d8 = holeDensity(x, z, 8);
         if (d8 > 9) continue;                           // vùng quá dày hố → hết chỗ đào
-        if (nearHoles(x, z, 2.0).length) continue;
+        if (nearHoles(x, z, 2.0).length || nearOv(x, z, 2.0)) continue;
         if (blkNear(x, z, 4)) continue;                 // sát điểm vừa blocked → đất không đào được
         const sc = Math.min(d12, 30) - d8 * 1.6 - blkNear(x, z, 14) * 6;
         if (sc > bs) { bs = sc; best = [x, z]; }
@@ -539,6 +660,79 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     return [+(cx + 25).toFixed(1), +cz.toFixed(1)];
   }
 
+  /* ---- ground book (binary type 4): tile 32m, hole packed 32-bit (mới 30/12) ---- */
+  function addHolePt(x, z) {
+    const pt = [Math.round(x*50)/50, Math.round(z*50)/50];
+    const k = key(pt[0], pt[1]);
+    if (S.holeMap.has(k)) return;
+    S.holeMap.set(k, pt);
+    const ck = Math.floor(pt[0]/4) + "," + Math.floor(pt[1]/4);
+    let a = S.holeIdx.get(ck); if (!a) S.holeIdx.set(ck, a = []); a.push(pt);
+    S.holeCnt++;
+  }
+  function decodePackedHole(tile, v, ar) {
+    const col = tile % ar.columns, row = Math.floor(tile / ar.columns);
+    const ox = v & 2047, oz = (v >>> 11) & 2047;
+    if (ox >= 1600 || oz >= 1600) return null;
+    return [ar.x + col * 32 + ox * 0.02, ar.z + row * 32 + oz * 0.02];
+  }
+  const ovKey = (i,j) => i * 4096 + j;
+  function clearOvTile(tile) { const a = S.ovByTile.get(tile); if (a) { for (const k of a) S.ovCells.delete(k); S.ovByTile.delete(tile); } S.tileRows.add(tile); }
+  function addOvCell(tile, i, j) { const k = ovKey(i,j); if (S.ovCells.has(k)) return; S.ovCells.add(k); let a = S.ovByTile.get(tile); if (!a) S.ovByTile.set(tile, a = []); a.push(k); }
+  function nearOv(x, z, r) {
+    const ar = S.scene && S.scene.area; if (!ar || !S.ovCells.size) return false;
+    const r2 = r*r;
+    const i0 = Math.floor((x - ar.x - r) / 2) - 1, i1 = Math.floor((x - ar.x + r) / 2) + 1;
+    const j0 = Math.floor((z - ar.z - r) / 2) - 1, j1 = Math.floor((z - ar.z + r) / 2) + 1;
+    for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
+      if (!S.ovCells.has(ovKey(i,j))) continue;
+      const cx = ar.x + i * 2, cz = ar.z + j * 2;
+      const dx = Math.max(cx - x, 0, x - (cx + 2)), dz = Math.max(cz - z, 0, z - (cz + 2));
+      if (dx*dx + dz*dz <= r2) return true;
+    }
+    return false;
+  }
+  function onGround(ab) {
+    try {
+      const dv = new DataView(ab), o = ab.byteLength;
+      if (o < 4 || dv.getUint8(0) !== 4) return;
+      const flags = dv.getUint8(1), mode = flags & 12, cnt = dv.getUint16(2);
+      const ar = S.scene && S.scene.area; if (!ar) return;
+      let r = 4;
+      if (mode === 0) {
+        for (let l = 0; l < cnt; l++) {
+          if (r + 6 > o) break;
+          const tile = dv.getUint16(r), c = dv.getUint16(r + 4); r += 6;
+          if (r + c * 4 > o) break;
+          clearOvTile(tile);
+          for (let d = 0; d < c; d++) { const p = decodePackedHole(tile, dv.getUint32(r + d*4), ar); if (p) addHolePt(p[0], p[1]); }
+          r += c * 4;
+        }
+        if (cnt > 0) {
+          S.groundN = (S.groundN || 0) + 1;
+          clearTimeout(S.gotT);
+          S.gotT = setTimeout(() => { try { send({ t: "got", n: S.groundN }); } catch (e) {} }, 200);
+        }
+      } else if (mode === 4) {
+        for (let l = 0; l < cnt; l++) {
+          if (r + 34 > o) break;
+          const tile = dv.getUint16(r); r += 2;
+          if (!S.tileRows.has(tile)) {
+            const tc = tile % ar.columns, tr = Math.floor(tile / ar.columns);
+            for (let m = 0; m < 256; m++) if (dv.getUint8(r + (m >> 3)) & (1 << (m & 7))) addOvCell(tile, tc * 16 + (m & 15), tr * 16 + (m >> 4));
+          }
+          r += 32;
+        }
+      } else if (mode === 8) {
+        if (r + 6 > o) return;
+        const c = dv.getUint16(r + 4); r += 6;
+        for (let d = 0; d < c && r + 6 <= o; d++, r += 6) {
+          const p = decodePackedHole(dv.getUint16(r), dv.getUint32(r + 2), ar); if (p) addHolePt(p[0], p[1]);
+        }
+      }
+      // mode 4 = overview bitset tiles (bỏ qua)
+    } catch (e) {}
+  }
   /* ---- đọc binary beat: danh sách tất cả hố đã đào (server stream 6000+1500 mỗi gói) ---- */
   function onBeat(ab) {
     try {
@@ -580,7 +774,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     const W = 42;
     const seen = new Set(), arr = [];
     const i0 = Math.floor((S.pos.x-W)/4), i1 = Math.floor((S.pos.x+W)/4), j0 = Math.floor((S.pos.z-W)/4), j1 = Math.floor((S.pos.z+W)/4);
-    const RAD = [1.7, 1.9, 2.0, 1.6, 1.8];
+    const RAD = [1.8, 2.0, 2.2, 2.4, 1.9, 2.1, 2.6, 2.3];
     for (let i = i0; i <= i1; i++) for (let j = j0; j <= j1; j++) {
       const a = S.holeIdx.get(i + "," + j); if (!a) continue;
       for (const h of a) {
@@ -590,7 +784,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
           if (x < ISLAND[0] || x > ISLAND[2] || z < ISLAND[1] || z > ISLAND[3]) continue;
           const kk = key(x, z);
           if (seen.has(kk) || S.grid.has(kk)) continue;
-          if (nearHoles(x, z, 1.5).length) continue;
+          if (nearHoles(x, z, 1.75).length) continue;
           if (S.noDig.has(bkey(x,z))) continue;
           if (nearBlk(x, z, 1.8)) continue;
           if (holeDensity(x, z, 8) > 9) continue;          // vùng quá dày hố → hết chỗ đào, bỏ qua
@@ -650,6 +844,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       if (S.grid.has(key(p[0], p[1]))) continue;
       if (holeDensity(p[0], p[1], 8) > 9) continue;        // tránh vùng quá dày hố
       if (nearBlk(p[0], p[1], 0.9) || S.noDig.has(bkey(p[0], p[1]))) continue;  // sát điểm blocked → khỏi phí
+      if (nearOv(p[0], p[1], 1.7)) continue;
+      if (nearHoles(p[0], p[1], 1.75).length) continue;           // sát hố → server trả "dug"
       const d = Math.hypot(p[0]-S.pos.x, p[1]-S.pos.z);
       if (d <= 1.6 && d < bd) { bd = d; best = p; }
     }
@@ -669,7 +865,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       const kk = key(x, z);
       if (S.grid.has(kk)) continue;
       if (S.noDig.has(bkey(x,z))) continue;                        // vùng blocked đã biết
-      if (nearHoles(x, z, 1.42).length) continue;                  // sát hố cũ → server trả "dug", phí
+      if (nearHoles(x, z, 1.75).length) continue;                  // sát hố cũ → server trả "dug", phí
+      if (nearOv(x, z, 1.7)) continue;
       const nb1 = nearBlk(x, z, 1.1), nb3 = nearBlk(x, z, 3.2);
       const soft = !nb1 && holeDensity(x, z, 8) <= 9 && (!hh || regionOK([x, z], hh));
       const sc = (soft ? 10 : -5) + (holeDensity(x, z, 2.3) > 0 ? 5 : 0) + (holeDensity(x, z, 12) > 0 ? 1 : 0)
@@ -843,6 +1040,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         S.lastSent = [S.pos.x, S.pos.z];
       }
     }
+    if (Date.now() - (S.lookAt || 0) > 1200) { S.lookAt = Date.now(); send({ t: "look", at: [Math.round(S.pos.x), Math.round(S.pos.z), 90, 90] }); }
     send({t:"path", p:[[nowT(), +Q02(S.pos.x).toFixed(2), +Q02(S.pos.z).toFixed(2), +S.pos.yaw.toFixed(3)]], put:S.put});
   }
   function tryDig(x,z) {
@@ -860,14 +1058,14 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
   }
 
   function resetRound(why) {                    // sang round mới: bản đồ hố/grid/ứng viên của round cũ đều sai
-    S.holeMap = new Map(); S.holeIdx = new Map(); S.holeCnt = 0;
+    S.holeMap = new Map(); S.holeIdx = new Map(); S.holeCnt = 0; S.ovCells = new Set(); S.ovByTile = new Map(); S.tileRows = new Set();
     S.grid = new Map(); S.noDig = new Set(); S.visit = new Map(); S.walk = new Map();
     S.cands = []; S.candN = 0; S.candAt = 0; S.queue = []; S.qi = 0;
     S.roam = null; S.target = null; S.plan = null; S.planTick = 0;
     S.siteWant = -2; S.siteE = -1; S.siteLog = -1; S.siteWaitAt = 0; S.huntNoClue = undefined;
     S.barren = 0; S.blockRun = 0; S.blkStreak = 0; S.stall = 0; S.lastOkAt = Date.now(); S.roamFar = false; S.lastFarRoam = 0; S.dirTurn = 0; S.obs = []; S.blockPts = []; S.stuckN = 0; S.stuckFrom = null; S.locked = false; S.check = null; S.tried = [];
     S.lastDigAt = 0; S.okSent = 0; S.digWait = 0; S.pending = new Map(); S.lastSent = null;
-    S.holeFill = false; S.holeFillT = Date.now(); S.holeChk = 0; S.qAt = 0; S.pinAt = 0;
+    S.holeFill = false; S.holeFillT = Date.now(); S.holeChk = 0; S.qAt = 0; S.pinAt = 0; S.groundN = 0; clearTimeout(S.gotT); S.lookAt = 0;
     S.over = false; S.sceneRound = null; S.dugLog = []; S.won = null;
     say("round mới → reset map hố/grid/ứng viên (" + why + ")");
   }
@@ -921,6 +1119,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
         S.dugLog.push({n:o.n, why:wk, ok:o.ok, end:o.end||null, x:p?p[0]:null, z:p?p[1]:null, nh:p?p[3]:null});
         if (S.dugLog.length>40) S.dugLog.shift();
         if (o.ok) {
+          if (p) addHolePt(p[0], p[1]);                     // hố vừa đào chính là điểm mình vừa đào → ghi vào bản đồ để không đào lại
           S.ok++; S.okPts = S.okPts || []; S.okPts.push([p ? p[0] : S.pos.x, p ? p[1] : S.pos.z, Date.now()]); if (S.okPts.length > 8) S.okPts.shift(); S.digWait = 3650; S.okSent = S.lastDigAt; S.lastOkEnd = o.end || null; S.barren = 0; S.blockRun = 0; if (k) S.grid.set(k,1);
           if (o.found) { S.won = o.found; say("*** KHO BÁU: " + o.found.x + "," + o.found.z + " win=" + o.found.win + " prize=" + o.found.prize); if (o.found.win) { send({t:"claim", id:o.found.win}); say("đã gửi claim " + o.found.win); } }
         } else if (o.why === "blocked") { S.blocked++; if (k) S.grid.set(k,2); if (p) { markBlocked(p[0], p[1]); S.blockPts.push([p[0], p[1], Date.now()]); if (S.blockPts.length > 200) S.blockPts.splice(0, 50); }
@@ -1039,6 +1238,8 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
           try { sessionStorage.removeItem("th-visit"); } catch (e) {}
           try { S.ws && S.ws.close(); } catch (e) {}
           S.ws = null; S.pending && S.pending.clear();
+          S.scene = null; S.sceneRound = null; S.over = false; S.locked = false; S.check = null; S.tried = [];
+          if (S.onT) { clearTimeout(S.onT); S.onT = 0; }
           scheduleOnline("session " + o.why, 300);
         }
         break;
@@ -1057,7 +1258,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       case "free":
         S.locked = false; S.check = null; S.tried = [];
         break;
-      case "unknown": case "online": case "release": case "blows": case "petAct": case "poll": case "names": case "wish": case "air": break;
+      case "unknown": case "online": case "release": case "searched": case "close": case "chatHistory": case "blows": case "petAct": case "poll": case "names": case "wish": case "air": break;
       default:
         if (!S.unknown[o.t]) { S.unknown[o.t] = 1; say("loại chưa biết: " + o.t + " " + JSON.stringify(o).slice(0,160)); }
         else S.unknown[o.t]++;
@@ -1085,16 +1286,18 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
     const ws = new WebSocket("wss://lastdig.com/play");
     S.ws = ws; ws.binaryType = "arraybuffer";
     ws.onopen = () => {
-      if (S.enter) { const e = S.enter; S.enter = null; send({ t: "enter", name: e.name, turnstile: e.tok, v: V, pvp: true, blows: true, polls: true }); }
-      else send({t:"resume", id: S.id || localStorage.getItem("ld-visit"), v:V, page:true, pvp:true, blows:true, polls:true});
+      if (S.ws !== ws) return;
+      if (S.enter) { const e = S.enter; S.enter = null; send({ t: "enter", name: e.name, turnstile: e.tok, v: V, area: 1, pvp: true, blows: true, polls: true, solid: true, scenes: true, maps: true, signs: true, deals: true, channel: "en" }); }
+      else send({t:"resume", id: S.id || localStorage.getItem("ld-visit"), v:V, page:true, area:1, pvp:true, blows:true, polls:true, solid:true, scenes:true, maps:true, signs:true, deals:true, channel:"en"});
     };
     ws.onmessage = (ev) => {
+      if (S.ws !== ws) return;
       if (typeof ev.data === "string") { let o; try{o=JSON.parse(ev.data);}catch{return;} onJSON(o); }
-      else if (ev.data && ev.data.byteLength) onBeat(ev.data);
+      else if (ev.data && ev.data.byteLength) { const b0 = new Uint8Array(ev.data, 0, 1)[0]; if (b0 === 4) onGround(ev.data); else onBeat(ev.data); }
       // tab nền: Chrome bóp setTimeout/setInterval (1s → 1/phút) nhưng message WS vẫn về → đẩy tick theo message
       if (S.alive && Date.now() - (S.lastTickAt || 0) >= PATH_MS - 25) tick();
     };
-    ws.onclose = () => { if (S.alive) { const fast = S.fastRe; S.fastRe = 0; if (!fast) say("mất kết nối → resume sau 3s");
+    ws.onclose = () => { if (S.ws !== ws) return; if (S.alive) { const fast = S.fastRe; S.fastRe = 0; if (!fast) say("mất kết nối → resume sau 3s");
       setTimeout(() => { if (!S.alive) return;
         if (S.id || localStorage.getItem("ld-visit") || S.enter) { if (!(S.ws && (S.ws.readyState===0||S.ws.readyState===1))) connect(); }
         else scheduleOnline("mất kết nối", 0);
@@ -1153,7 +1356,7 @@ try { if (window.LD && window.LD.stop) window.LD.stop(); } catch (e) {}
       const play = btns.find(b=>/^Play/.test((b.innerText||"").trim()) && !/without/i.test(b.innerText))
                 || btns.find(b=>/^Play here$/i.test((b.innerText||"").trim()));
       if (play) { play.click(); say("bấm Play để xin phiên…"); }
-      for (let i=0;i<50 && !id;i++) { await new Promise(r=>setTimeout(r,500)); id = sessionStorage.getItem("th-visit"); }
+      for (let i=0;i<50 && !id && !S.scene;i++) { await new Promise(r=>setTimeout(r,500)); id = sessionStorage.getItem("th-visit"); }
     }
     if (!id) { say("KHÔNG lấy được th-visit — mở lastdig.com, bấm Play 1 lần"); return false; }
     S.id = id; localStorage.setItem("ld-visit", id);
